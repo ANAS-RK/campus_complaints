@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pandas as pd
+import joblib
 from sentence_transformers import SentenceTransformer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report
@@ -8,7 +9,7 @@ from sklearn.model_selection import train_test_split
 import warnings
 warnings.filterwarnings("ignore")
 # 1. Load the CSV from the same folder as this script.
-csv_path = Path(__file__).with_name("campus_complaints_10k.csv")
+csv_path = Path(__file__).with_name("campus_complaints_11000_augmented.csv")
 
 if not csv_path.is_file():
     raise SystemExit(f"CSV file not found: {csv_path}")
@@ -66,3 +67,9 @@ print(f"Errors: {errors}")
 # print(f"\nNew complaint: {example}")
 # print(f"Suggested category: {category}")
 # print(f"Top model score: {score:.2f}")
+# Export the exact fitted classifier and sentence embedder for Flask.
+model_dir = Path(__file__).parent / "backend" / "models"
+model_dir.mkdir(parents=True, exist_ok=True)
+embedder.save(str(model_dir / "embedder"))
+joblib.dump({"classifier": clf, "threshold": 0.30}, model_dir / "logistic_regression.pkl")
+print("Saved Logistic Regression and sentence embedder:", model_dir)

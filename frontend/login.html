@@ -18,25 +18,25 @@
     <p>Your campus,<br><span>your voice.</span></p>
   </header>
   <main>
-    <form action="index.html" autocomplete="off" id="login" novalidate>
-      <span class="demo">Demo mode</span>
+    <form action="/api/auth/login" method="post" id="loginForm">
       <h1>Welcome back</h1>
-      <p class="intro">You can leave both fields blank to try the dashboard.</p>
-      <p id="registered" role="status" hidden>Registration demo complete. Press Login to continue.</p>
+      <p class="intro">Sign in with your registered email and password.</p>
+      <p id="registered" role="status" hidden>Account created. Sign in to continue.</p>
 
       <label for="email">Email address</label>
       <div class="field">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>
-        <input type="email" id="email" placeholder="you@campus.edu">
+        <input type="email" id="email" name="email" placeholder="you@campus.edu" autocomplete="username" required>
       </div>
       <label for="password">Password</label>
       <div class="field">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="10" width="15" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
-        <input type="password" id="password" placeholder="Enter a sample password" autocomplete="off">
+        <input type="password" id="password" name="password" placeholder="Enter your password" autocomplete="current-password" required>
         <button class="reveal" type="button" aria-label="Show password" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="m3 3 18 18"/></svg>
         </button>
       </div>
+      <p id="auth-error" role="alert"></p>
       <button class="primary" type="submit">
         Login <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
       </button>

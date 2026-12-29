@@ -2,17 +2,16 @@ from pathlib import Path
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 import pandas as pd
+import joblib
+import csv
+import hashlib
 from sentence_transformers import SentenceTransformer
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 import warnings
 warnings.filterwarnings("ignore")
-# Change these two lines to choose your category and example.
-sample_category ="Bullying & Harassment"
-example_complaint =  "Senior students threatened to exclude me from hostel activities unless I followed their orders during the first-year initiation."
-
 # 1. Load the dataset.
-csv_path = Path(__file__).with_name("campus_complaints_10k.csv")
+csv_path = Path(__file__).with_name("campus_complaints_11000_augmented.csv")
 
 if not csv_path.is_file():
     raise SystemExit(f"CSV file not found: {csv_path}")
@@ -20,18 +19,13 @@ if not csv_path.is_file():
 df = pd.read_csv(csv_path).dropna(subset=["category", "description"])
 df = df.loc[df["description"].str.strip().ne("")].reset_index(drop=True)
 
-# Check the category name before generating embeddings.
-categories = sorted(df["category"].unique())
-if sample_category not in categories:
-    raise SystemExit(
-        f"Unknown category: {sample_category}\n"
-        f"Available categories: {', '.join(categories)}"
-    )
-
 # 2. Generate sentence embeddings.
 print(f"Generating embeddings for {len(df):,} complaints...")
 
-embedder = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+model_dir = Path(__file__).parent / "backend" / "models"
+if not (model_dir / "embedder").is_dir():
+    raise SystemExit("Run train_logistic.py first to save the shared embedder.")
+embedder = SentenceTransformer(str(model_dir / "embedder"), device="cpu")
 embeddings = embedder.encode(
     df["description"].tolist(),
     batch_size=16,
@@ -48,7 +42,7 @@ print("\n=== K-Means results by category ===")
 
 for category, group in df.groupby("category"):
     if len(group) < 6:
-        print(f"{category:<35} | Skipped: fewer than 4 complaints")
+        print(f"{category:<35} | Skipped: fewer than 6 complaints")
         continue
 
     k = min(6, len(group) - 1)
@@ -77,92 +71,70 @@ if category_scores:
 else:
     print("No valid silhouette scores.")
 
-# 5. Name and display the clusters for the selected category.
-subset = df.loc[
-    (df["category"] == sample_category) & (df["sub_cluster"] >= 0)
-].copy()
 
-if subset.empty:
-    raise SystemExit(f"No trained clusters available for {sample_category}.")
+# 5. Generate label suggestions for ALL trained categories.
+label_rows = []
+for category, model in cluster_models.items():
+    subset = df.loc[(df["category"] == category) & (df["sub_cluster"] >= 0)].copy()
+    vectorizer = TfidfVectorizer(
+        ngram_range=(2, 3), stop_words="english", sublinear_tf=True
+    )
+    try:
+        phrase_scores = vectorizer.fit_transform(subset["description"])
+        phrases = vectorizer.get_feature_names_out()
+    except ValueError:  # no usable 2-3 word phrases
+        phrase_scores = None
 
-model = cluster_models[sample_category]
+    for cluster_index in range(model.n_clusters):
+        mask = subset["sub_cluster"].eq(cluster_index).to_numpy()
+        group = subset.loc[mask]
+        name = "Needs review"
+        suggestions = []
+        if phrase_scores is not None and mask.any():
+            inside = phrase_scores[mask].mean(axis=0).A1
+            outside = phrase_scores[~mask].mean(axis=0).A1 if (~mask).any() else 0
+            distinctive = inside - outside
+            ranked = distinctive.argsort()[::-1]
+            top = ranked[distinctive[ranked] > 0][:30]
+            if len(top):
+                candidates = phrases[top].tolist()
+                vectors = embedder.encode(candidates, normalize_embeddings=True,
+                                          show_progress_bar=False)
+                center = model.cluster_centers_[cluster_index].reshape(1, -1)
+                similarity = cosine_similarity(vectors, center).ravel()
+                for index in similarity.argsort()[::-1]:
+                    phrase = candidates[index]
+                    words = set(phrase.split())
+                    if any(words <= set(other.split()) or set(other.split()) <= words
+                           for other in suggestions):
+                        continue
+                    suggestions.append(phrase)
+                    if len(suggestions) == 3:
+                        break
+                if suggestions:
+                    name = suggestions[0].title()
+        label_rows.append({
+            "category": category, "cluster_index": cluster_index,
+            "cluster_label": name, "suggestions": " | ".join(suggestions),
+            "complaint_count": len(group),
+            "example_1": group["description"].iloc[0] if len(group) else "",
+            "example_2": group["description"].iloc[1] if len(group) > 1 else "",
+            "example_3": group["description"].iloc[2] if len(group) > 2 else "",
+        })
+        print(f"{category} | {cluster_index} | {name} | {len(group)} complaints")
 
-# Find candidate labels made of two or three words.
-# Fit on individual complaints so phrases stay within each description.
-vectorizer = TfidfVectorizer(
-    ngram_range=(2, 3),
-    stop_words="english",
-    sublinear_tf=True,
-)
-phrase_scores = vectorizer.fit_transform(subset["description"])
-phrases = vectorizer.get_feature_names_out()
-
-cluster_names = {}
-
-print(f"\n=== Clusters inside {sample_category} ===")
-
-for cluster_id, group in subset.groupby("sub_cluster"):
-    # Shortlist phrases that score highly among this cluster's complaints.
-    mask = subset["sub_cluster"].eq(cluster_id).to_numpy()
-        # Find phrases that are more common in this cluster than in its neighbors.
-    inside_scores = phrase_scores[mask].mean(axis=0).A1
-
-    if (~mask).any():
-        outside_scores = phrase_scores[~mask].mean(axis=0).A1
-        distinctive_scores = inside_scores - outside_scores
-    else:
-        distinctive_scores = inside_scores
-
-    ranked = distinctive_scores.argsort()[::-1]
-    top_indices = ranked[distinctive_scores[ranked] > 0][:30]
-
-    name = "Needs review"
-    suggestions = []
-
-    if len(top_indices):
-        candidates = phrases[top_indices].tolist()
-        candidate_vectors = embedder.encode(
-            candidates,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-        )
-
-        center = model.cluster_centers_[cluster_id].reshape(1, -1)
-        similarity = cosine_similarity(candidate_vectors, center).ravel()
-
-        for index in similarity.argsort()[::-1]:
-            phrase = candidates[index]
-            # Skip overlapping options such as "initiation tasks" and
-            # "humiliating initiation tasks" so staff see distinct choices.
-            words = set(phrase.split())
-            if any(
-                words <= set(other.split()) or set(other.split()) <= words
-                for other in suggestions
-            ):
-                continue
-
-            suggestions.append(phrase)
-            if len(suggestions) == 3:
-                break
-
-        name = suggestions[0].title()
-
-    print("Label suggestions:", " | ".join(suggestions) or "Needs review")
-    cluster_names[cluster_id] = name
-    print(f"\nCluster {cluster_id} — {name} ({len(group)} complaints)")
-
-    for description in group["description"].head(3):
-        print(f"  - {description}")
-
-# 6. Print the predicted cluster number and its generated name.
-vector = embedder.encode(
-    [example_complaint.strip()],
-    normalize_embeddings=True,
-    show_progress_bar=False,
-)
-
-cluster_id = int(cluster_models[sample_category].predict(vector)[0])
-cluster_name = cluster_names.get(cluster_id, "Needs review")
-
-print(f"\nPredicted cluster: {cluster_id}")
-print(f"Cluster name: {cluster_name}")
+# 6. Export models and reviewable label mapping.
+model_path = model_dir / "kmeans_models.pkl"
+joblib.dump(cluster_models, model_path)
+version = hashlib.sha256(model_path.read_bytes()).hexdigest()
+for row in label_rows:
+    row["model_version"] = version
+label_path = model_dir / "cluster_labels.csv"
+if not label_rows:
+    raise SystemExit("No clusters trained.")
+with label_path.open("w", encoding="utf-8-sig", newline="") as file:
+    writer = csv.DictWriter(file, fieldnames=list(label_rows[0]))
+    writer.writeheader()
+    writer.writerows(label_rows)
+print("Saved models:", model_path)
+print("Review suggested labels in:", label_path)
