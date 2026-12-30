@@ -10,7 +10,7 @@ from flask import (
 from backend.auth import auth
 from backend.db import get_connection
 from backend.complaints import complaints
-
+from backend.authority_admin import authority_admin
 
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = BASE_DIR / "frontend"
@@ -24,7 +24,10 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 # Register authentication routes
 app.register_blueprint(auth, url_prefix="/api/auth")
-
+app.register_blueprint(
+    authority_admin,
+    url_prefix="/api/admin/authorities"
+)
 
 # Redirect to login page
 @app.route("/")

@@ -135,7 +135,13 @@ def submit_complaint():
                 """, (against_authority_id,))
                 if cursor.fetchone() is None:
                     return jsonify(success=False, message="Selected authority does not exist"), 400
-                
+            description = description.strip()
+
+            if len(description.split()) < 3:
+                return jsonify({
+                    "error": "Please enter a meaningful complaint description."
+                }), 400
+                            
             # Predict locally using only the complaint description.
             prediction = predict_complaint(description)
             category_id, cluster_id = resolve_prediction(cursor, prediction)
@@ -180,7 +186,7 @@ def submit_complaint():
     except Exception:
         if conn is not None:
             conn.rollback()
-        current_app.logger.error("Complaint submission failed")
+        current_app.logger.exception("Complaint submission failed")
         return jsonify(success=False, message="Failed to submit complaint"), 500
     finally:
         if conn is not None:

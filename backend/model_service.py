@@ -1,13 +1,17 @@
 """Inference only. No training happens during complaint submission."""
 from functools import lru_cache
+import importlib.util
 from pathlib import Path
 import hashlib
+import sys
 
 MODEL_DIR = Path(__file__).resolve().parent / "models"
 
 
 @lru_cache(maxsize=1)
 def load_models():
+    print("Python executable:", sys.executable)
+    print("Joblib location:", importlib.util.find_spec("joblib"))
     import joblib
     from sentence_transformers import SentenceTransformer
 
@@ -21,17 +25,42 @@ def load_models():
 
 def predict_complaint(description):
     embedder, bundle, cluster_models, version = load_models()
-    vector = embedder.encode([description.strip()], normalize_embeddings=True,
-                             show_progress_bar=False)
+
+    vector = embedder.encode(
+        [description.strip()],
+        normalize_embeddings=True,
+        show_progress_bar=False
+    )
+
     clf = bundle["classifier"]
+
     probabilities = clf.predict_proba(vector)[0]
     best_index = probabilities.argmax()
     score = float(probabilities[best_index])
-    category = "Other" if score < bundle["threshold"] else str(clf.classes_[best_index])
-    model = cluster_models.get(category)
-    index = int(model.predict(vector)[0]) if model is not None else None
-    return {"category": category, "score": score,
-            "cluster_index": index, "model_version": version}
+
+    # Confidence threshold
+    threshold = 0.60
+
+    if score < threshold:
+        category = "Other"
+    else:
+        category = str(clf.classes_[best_index])
+
+    # Skip clustering for Other category
+    index = None
+
+    if category != "Other":
+        model = cluster_models.get(category)
+
+        if model is not None:
+            index = int(model.predict(vector)[0])
+
+    return {
+        "category": category,
+        "score": score,
+        "cluster_index": index,
+        "model_version": version
+    }
 
 
 def resolve_prediction(cursor, prediction):

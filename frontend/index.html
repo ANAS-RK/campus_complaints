@@ -29,6 +29,7 @@ dialog{width:min(540px,calc(100% - 32px));max-height:calc(100% - 28px);border:1p
 .authority-field{display:grid;gap:10px}
 .pending{background:#faf0dc;color:#704815}
 .danger{background:#fff;border:1px solid #e0b5b5;color:#a12727;border-radius:8px;padding:7px 10px;font-weight:650;font-size:12px}.danger:hover{background:#fff1f1}.classification{display:grid;gap:6px;margin:16px 0;padding:12px;background:#f3f6f1;border-radius:9px;font-size:13px}.classification p{overflow-wrap:anywhere}.group strong,.issue h2{overflow-wrap:anywhere}
+ .assignment-panel{border-top:1px solid var(--border);padding-top:16px;margin-top:14px;display:grid;gap:10px}.assignment-panel h3{font-size:16px}.assignment-suggestion{padding:11px 13px;background:#edf4ea;border:1px solid #d7e5d8;border-radius:10px;display:grid;gap:4px}.assignment-suggestion small,.assignment-note,.assignment-form small{font-size:13px;color:var(--muted);line-height:1.5}.assignment-suggestion strong{font-size:14px;overflow-wrap:anywhere}.assignment-form{display:grid;gap:10px}.assignment-form label{font-size:13px;font-weight:650}.assignment-form select{width:100%}.assignment-form .conflict-check{display:flex;gap:8px;align-items:start;font-weight:500;line-height:1.45}.conflict-check input{margin-top:3px;flex:none}.assignment-form button{justify-self:start}
 </style>
 </head>
 <body data-workspace="{{ workspace }}" data-user-id="{{ session['user_id'] }}">
@@ -218,7 +219,71 @@ function showComplaint(id) {
   if (!row) return;
   const metadata = role === 'staff' ? `<div class="classification"><p><strong>Complaint type:</strong> ${escape(row.complaintType)}</p><p><strong>Category:</strong> ${escape(row.category || 'Pending review')}</p><p><strong>Cluster:</strong> ${escape(row.clusterLabel || 'Not assigned')}</p><p><strong>Classifier score:</strong> ${escape(confidenceLabel(row.confidence))}</p>${row.confidential ? '<p><strong>Confidential complaint</strong></p>' : ''}${row.assignedAuthority ? '<p><strong>Assigned to:</strong> ' + escape(row.assignedAuthority) + '</p>' : ''}</div>` : '';
   const authority = row.authorityName ? '<p class="detail-description"><strong>Complaint against:</strong> ' + escape(row.authorityName) + '</p>' : '';
-  showDialog(complaintLabel(row),`<div class="detail-meta"><span>${complaintId(row.id)}</span>${statusTag(row.status)}</div>${metadata}${authority}<p class="detail-description">${escape(row.description)}</p>${role === 'student' ? `<button type="button" class="danger" data-delete="${row.id}">Delete complaint</button>` : ''}`);
+  showDialog(complaintLabel(row),`<div class="detail-meta"><span>${complaintId(row.id)}</span>${statusTag(row.status)}</div>${metadata}${authority}<p class="detail-description">${escape(row.description)}</p>${role === 'student' ? `<button type="button" class="danger" data-delete="${row.id}">Delete complaint</button>` : '<section class="assignment-panel" id="authority-assignment" aria-live="polite"><h3>Assign authority</h3><p>Loading eligible authorities…</p></section>'}`);
+  if (role === 'staff') loadAuthorityOptions(row);
+}
+async function loadAuthorityOptions(row) {
+  const panel = dialog.querySelector('#authority-assignment');
+  if (!panel) return;
+  try {
+    const result = await apiRequest('/api/admin/authorities/' + row.id + '/authority-options');
+    if (!panel.isConnected || !dialog.open) return;
+    if (!Array.isArray(result.options)) throw new Error('Invalid authority response.');
+    const suggested = result.options.find(a => a.authority_id === result.suggested_authority_id);
+    const current = result.options.find(a => a.authority_id === result.current_authority_id);
+    panel.innerHTML = `<h3>Assign authority</h3>
+      <div class="assignment-suggestion"><small>Suggested authority</small><strong>${escape(suggested ? suggested.name + ' — ' + suggested.designation : 'Manual review required')}</strong></div>
+      <p class="assignment-note">${escape(result.reason || '')}</p>
+      ${row.assignedAuthority ? '<p class="assignment-note">Currently selected: ' + escape(row.assignedAuthority) + '</p>' : ''}
+      ${!result.can_assign ? '<p class="assignment-note">This complaint is not open for assignment.</p>' : !result.options.length ? '<p class="assignment-note">No eligible authority is available. Verify the category or reporting hierarchy.</p>' : `<form class="assignment-form" id="assign-authority-form">
+        <label for="select-authority">Select assigned authority</label>
+        <select id="select-authority" required><option value="">Choose an authority</option></select>
+        ${result.confidential ? '<label class="conflict-check"><input id="conflict-confirm" type="checkbox" required> I have verified that this reviewer has no conflict of interest and is authorized to handle the confidential complaint.</label>' : ''}
+        <button class="primary" type="submit">Save selected authority</button>
+        <small>This does not send an email or approve the complaint.</small>
+        <p class="assignment-note" id="assignment-result" role="status"></p>
+      </form>`}`;
+    const form = panel.querySelector('#assign-authority-form');
+    if (!form) return;
+    const select = form.querySelector('#select-authority');
+    for (const item of result.options) {
+      const label = item.name + ' — ' + item.designation + (item.authority_id === result.suggested_authority_id ? ' (Suggested)' : '');
+      select.add(new Option(label, String(item.authority_id)));
+    }
+    select.value = String(current?.authority_id ?? suggested?.authority_id ?? '');
+    form.addEventListener('submit',async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector('#assignment-result');
+      if (button.disabled) return;
+      const selected = Number(select.value);
+      if (!Number.isSafeInteger(selected) || selected <= 0) return;
+      button.disabled = true; select.disabled = true;
+      message.textContent = 'Saving…';
+      try {
+        const response = await apiRequest('/api/admin/authorities/' + row.id + '/assign-authority',{
+          method:'POST',
+          headers:{'Content-Type':'application/json','X-CSRF-Token':result.csrf_token},
+          body:JSON.stringify({authority_id:selected,conflict_checked:form.querySelector('#conflict-confirm')?.checked === true})
+        });
+        row.assignedAuthority = response.assigned_authority.name;
+        row.status = normalizedStatus(response.status);
+        if (panel.isConnected && dialog.open) {
+          showComplaint(row.id);
+          notify(response.message || 'Authority selected.');
+        }
+      } catch (error) {
+        message.textContent = error.message;
+        button.disabled = false;
+        select.disabled = false;
+      }
+    });
+  } catch (error) {
+    if (panel.isConnected && dialog.open) {
+      panel.innerHTML = '<h3>Assign authority</h3><p class="assignment-note" role="alert">' + escape(error.message) + '</p><button type="button" class="secondary" id="retry-authority-options">Retry</button>';
+      panel.querySelector('#retry-authority-options').addEventListener('click', () => loadAuthorityOptions(row));
+    }
+  }
 }
 document.addEventListener('click',event => {
   const button = event.target.closest('button');
@@ -254,16 +319,29 @@ function updateList(event) {
 }
 content.addEventListener('input',event => { if (event.target.id === 'query') updateList(event); });
 async function apiRequest(url, options = {}) {
-  const response = await fetch(url, {...options, credentials:'same-origin', cache:'no-store'});
-  if (response.status === 401) {
-    location.replace('/login.html');
-    throw new Error('Please log in again.');
-  }
-  const result = await response.json();
-  if (!response.ok || !result.success) throw new Error(result.message || 'Request failed.');
-  return result;
-}
+    const response = await fetch(url, {
+        ...options,
+        credentials: 'same-origin',
+        cache: 'no-store'
+    });
 
+    if (response.status === 401) {
+        location.replace('/login.html');
+        throw new Error('Please log in again.');
+    }
+
+    const result = await response.json();
+
+    if (!response.ok || result.success === false) {
+        throw new Error(
+            result.error ||
+            result.message ||
+            "Request failed"
+        );
+    }
+
+    return result;
+}
 function normalizeRow(row) {
   return {
     id: Number(row.complaint_id),

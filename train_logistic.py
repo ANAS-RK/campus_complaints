@@ -9,7 +9,7 @@ from sklearn.model_selection import train_test_split
 import warnings
 warnings.filterwarnings("ignore")
 # 1. Load the CSV from the same folder as this script.
-csv_path = Path(__file__).with_name("campus_complaints_11000_augmented.csv")
+csv_path = Path(__file__).with_name("campus_complaints_11300_crosscategory.csv")
 
 if not csv_path.is_file():
     raise SystemExit(f"CSV file not found: {csv_path}")

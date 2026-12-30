@@ -11,7 +11,7 @@ from sklearn.metrics import silhouette_score
 import warnings
 warnings.filterwarnings("ignore")
 # 1. Load the dataset.
-csv_path = Path(__file__).with_name("campus_complaints_11000_augmented.csv")
+csv_path = Path(__file__).with_name("campus_complaints_10k.csv")
 
 if not csv_path.is_file():
     raise SystemExit(f"CSV file not found: {csv_path}")
